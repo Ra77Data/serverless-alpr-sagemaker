@@ -127,17 +127,7 @@ aws dynamodb get-item \
   --key '{"image_key": {"S": "incoming/plate_000000.png"}}'
 ```
 
-## Qué mostrar en el CV / entrevista
-
-- Entrenamiento de un modelo propio (CRNN) end-to-end en SageMaker: dataset,
-  Training Job, empaquetado, despliegue en endpoint Serverless Inference.
-- Integración de dos servicios de IA distintos en el mismo pipeline
-  (Rekognition para detección + modelo propio para reconocimiento).
-- IaC completo (SAM) incluyendo recursos de SageMaker, no solo Lambda/S3.
-- Métrica real para hablar en entrevista: **exact-match accuracy** en el set
-  de validación (se imprime en cada época durante el entrenamiento).
-
-## Qué NO exagerar
+## Aclaración Importante
 
 Este es un proyecto de portfolio con datos sintéticos, no un sistema
 validado contra patentes reales en producción a escala. Es honesto (y
