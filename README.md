@@ -130,7 +130,4 @@ aws dynamodb get-item \
 ## Aclaración Importante
 
 Este es un proyecto de portfolio con datos sintéticos, no un sistema
-validado contra patentes reales en producción a escala. Es honesto (y
-recomendable) aclarar esto si preguntan: demuestra la capacidad de diseñar
-y entrenar el pipeline completo, no una precisión productiva certificada
-sobre datos reales.
+validado contra patentes reales en producción a escala.
