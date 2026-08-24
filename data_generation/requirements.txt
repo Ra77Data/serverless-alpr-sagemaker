@@ -1,0 +1,2 @@
+# Generación del dataset sintético de patentes
+Pillow>=10.0.0

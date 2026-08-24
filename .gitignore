@@ -1,0 +1,34 @@
+# ─── Python ─────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# ─── Artefactos de datos y modelo (generados, no versionar) ───
+dataset/
+model_out/
+model.tar.gz
+test_sample/
+*.pth
+*.pt
+*.onnx
+*.ckpt
+
+# ─── AWS SAM / build ───────────────────────────────────
+.aws-sam/
+package/
+
+# ─── Entorno / editor ──────────────────────────────────
+.DS_Store
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.swp

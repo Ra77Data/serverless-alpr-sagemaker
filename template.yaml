@@ -1,0 +1,117 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Serverless ALPR - pipeline completo (Rekognition + SageMaker CRNN propio)
+
+Parameters:
+  ModelDataUrl:
+    Type: String
+    Description: "Ruta S3 del artefacto entrenado (model.tar.gz)"
+  SageMakerExecutionRoleArn:
+    Type: String
+    Description: "Rol IAM que SageMaker asume para cargar el modelo"
+
+Resources:
+
+  # ─────────────────────────────────────────────────────────
+  # S3: bucket de entrada (nuevas imágenes a procesar)
+  # ─────────────────────────────────────────────────────────
+  ALPRInputBucket:
+    Type: AWS::S3::Bucket
+    # Sin BucketName: CloudFormation genera un nombre único, lo que evita
+    # conflictos al redesplegar. La notificación S3 → Lambda se configura
+    # automáticamente vía el bloque `Events` de ALPRLambdaFunction.
+
+  # ─────────────────────────────────────────────────────────
+  # Lambda: orquesta el pipeline completo
+  # ─────────────────────────────────────────────────────────
+  ALPRLambdaFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: alpr-lambda
+      Runtime: python3.10
+      Handler: lambda_handler.handler
+      CodeUri: ./lambda/
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          SAGEMAKER_ENDPOINT_NAME: !Ref ALPREndpoint
+          DYNAMODB_TABLE_NAME: !Ref ALPRPlatesTable
+      Events:
+        S3NewImage:
+          Type: S3
+          Properties:
+            Bucket: !Ref ALPRInputBucket
+            Events: s3:ObjectCreated:*
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "${ALPRInputBucket.Arn}/*"
+            - Effect: Allow
+              Action: rekognition:DetectText
+              Resource: "*"
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt ALPRPlatesTable.Arn
+            - Effect: Allow
+              Action: sagemaker:InvokeEndpoint
+              Resource: !Sub "arn:aws:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/alpr-crnn-ocr-endpoint"
+
+  # ─────────────────────────────────────────────────────────
+  # DynamoDB: guarda el resultado de cada lectura
+  # ─────────────────────────────────────────────────────────
+  ALPRPlatesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: alpr-plates
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: image_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: image_key
+          KeyType: HASH
+
+  # ─────────────────────────────────────────────────────────
+  # SageMaker: modelo + endpoint serverless
+  # ─────────────────────────────────────────────────────────
+  ALPRSageMakerModel:
+    Type: AWS::SageMaker::Model
+    Properties:
+      ModelName: alpr-crnn-ocr-model
+      ExecutionRoleArn: !Ref SageMakerExecutionRoleArn
+      PrimaryContainer:
+        Image: !Sub "763104351884.dkr.ecr.${AWS::Region}.amazonaws.com/pytorch-inference:2.1.0-cpu-py310"
+        ModelDataUrl: !Ref ModelDataUrl
+        # Sin SAGEMAKER_PROGRAM / SAGEMAKER_SUBMIT_DIRECTORY:
+        # el contenedor detecta code/inference.py del model.tar.gz automáticamente.
+
+  ALPREndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Properties:
+      EndpointConfigName: alpr-crnn-ocr-endpoint-config
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !GetAtt ALPRSageMakerModel.ModelName
+          ServerlessConfig:
+            MemorySizeInMB: 2048
+            MaxConcurrency: 5
+
+  ALPREndpoint:
+    Type: AWS::SageMaker::Endpoint
+    Properties:
+      EndpointName: alpr-crnn-ocr-endpoint
+      EndpointConfigName: !GetAtt ALPREndpointConfig.EndpointConfigName
+
+Outputs:
+  InputBucketName:
+    Value: !Ref ALPRInputBucket
+    Description: "Bucket S3 de entrada: sube aquí las imágenes a procesar"
+  SageMakerEndpointName:
+    Value: !Ref ALPREndpoint
+    Description: "Nombre del endpoint (va en SAGEMAKER_ENDPOINT_NAME de la Lambda)"
+  PlatesTableName:
+    Value: !Ref ALPRPlatesTable
+    Description: "Nombre de la tabla DynamoDB"
