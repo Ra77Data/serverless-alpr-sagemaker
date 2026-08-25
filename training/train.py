@@ -55,6 +55,35 @@ def collate_fn(batch):
     return imgs, targets_cat, lengths
 
 
+def evaluate(model, val_loader, device):
+    """Exact-match accuracy sobre el set de validación."""
+    model.eval()
+    correct, total = 0, 0
+    with torch.no_grad():
+        for imgs, targets, target_lengths in val_loader:
+            imgs = imgs.to(device)
+            logits = model(imgs)
+            preds = decode_greedy(logits)
+            offset = 0
+            for i, length in enumerate(target_lengths.tolist()):
+                true_label = "".join(
+                    IDX2CHAR[idx] for idx in targets[offset: offset + length].tolist()
+                )
+                offset += length
+                total += 1
+                if preds[i] == true_label:
+                    correct += 1
+    return correct / max(1, total)
+
+
+def save_checkpoint(model, model_dir, filename, best_acc):
+    os.makedirs(model_dir, exist_ok=True)
+    torch.save(
+        {"state_dict": model.state_dict(), "vocab": VOCAB, "best_val_acc": best_acc},
+        os.path.join(model_dir, filename),
+    )
+
+
 def train(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -69,6 +98,9 @@ def train(args):
     model = CRNN(num_classes=len(VOCAB)).to(device)
     criterion = nn.CTCLoss(blank=0, zero_infinity=True)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+
+    best_acc = 0.0
+    epochs_without_improvement = 0
 
     for epoch in range(args.epochs):
         model.train()
@@ -89,34 +121,27 @@ def train(args):
             total_loss += loss.item()
 
         avg_loss = total_loss / max(1, len(train_loader))
-
-        # Validación rápida: exact-match accuracy
-        model.eval()
-        correct, total = 0, 0
-        with torch.no_grad():
-            for imgs, targets, target_lengths in val_loader:
-                imgs = imgs.to(device)
-                logits = model(imgs)
-                preds = decode_greedy(logits)
-                offset = 0
-                for i, length in enumerate(target_lengths.tolist()):
-                    true_label = "".join(
-                        IDX2CHAR[idx] for idx in targets[offset: offset + length].tolist()
-                    )
-                    offset += length
-                    total += 1
-                    if preds[i] == true_label:
-                        correct += 1
-
-        acc = correct / max(1, total)
+        acc = evaluate(model, val_loader, device)
         print(f"Epoch {epoch + 1}/{args.epochs} - loss: {avg_loss:.4f} - val_exact_acc: {acc:.4f}")
 
-    os.makedirs(args.model_dir, exist_ok=True)
-    torch.save(
-        {"state_dict": model.state_dict(), "vocab": VOCAB},
-        os.path.join(args.model_dir, "model.pth"),
-    )
-    print(f"Modelo guardado en {args.model_dir}/model.pth")
+        # Guarda el mejor modelo según val_exact_acc (checkpoint por época si mejora)
+        if acc > best_acc:
+            best_acc = acc
+            epochs_without_improvement = 0
+            save_checkpoint(model, args.model_dir, "model.pth", best_acc)
+            print(f"  → Nuevo mejor modelo guardado (val_exact_acc={best_acc:.4f})")
+        else:
+            epochs_without_improvement += 1
+            if args.early_stopping and epochs_without_improvement >= args.patience:
+                print(f"Early stopping: sin mejora durante {args.patience} épocas.")
+                break
+
+    # Asegura que siempre exista un modelo final en model.pth
+    final_path = os.path.join(args.model_dir, "model.pth")
+    if not os.path.exists(final_path):
+        save_checkpoint(model, args.model_dir, "model.pth", best_acc)
+
+    print(f"Modelo guardado en {final_path} (mejor val_exact_acc={best_acc:.4f})")
 
 
 if __name__ == "__main__":
@@ -125,6 +150,8 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--early-stopping", action="store_true", help="Activa early stopping")
+    parser.add_argument("--patience", type=int, default=5, help="Épocas sin mejora antes de parar")
     # Rutas SageMaker (con defaults locales para debug fuera de SageMaker)
     parser.add_argument("--data-dir", type=str, default=os.environ.get("SM_CHANNEL_TRAIN", "./dataset"))
     parser.add_argument("--model-dir", type=str, default=os.environ.get("SM_MODEL_DIR", "./model_out"))
