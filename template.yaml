@@ -20,6 +20,25 @@ Resources:
     # Sin BucketName: CloudFormation genera un nombre único, lo que evita
     # conflictos al redesplegar. La notificación S3 → Lambda se configura
     # automáticamente vía el bloque `Events` de ALPRLambdaFunction.
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # ─────────────────────────────────────────────────────────
+  # SQS: DLQ para eventos fallidos de la Lambda
+  # ─────────────────────────────────────────────────────────
+  ALPRDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: alpr-lambda-dlq
+      MessageRetentionPeriod: 1209600  # 14 días
 
   # ─────────────────────────────────────────────────────────
   # Lambda: orquesta el pipeline completo
@@ -31,8 +50,11 @@ Resources:
       Runtime: python3.10
       Handler: lambda_handler.handler
       CodeUri: ./lambda/
-      Timeout: 30
+      Timeout: 60  # SageMaker Serverless tiene cold starts que pueden superar 30s
       MemorySize: 256
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt ALPRDeadLetterQueue.Arn
       Environment:
         Variables:
           SAGEMAKER_ENDPOINT_NAME: !Ref ALPREndpoint
@@ -58,6 +80,9 @@ Resources:
             - Effect: Allow
               Action: sagemaker:InvokeEndpoint
               Resource: !Sub "arn:aws:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/alpr-crnn-ocr-endpoint"
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt ALPRDeadLetterQueue.Arn
 
   # ─────────────────────────────────────────────────────────
   # DynamoDB: guarda el resultado de cada lectura
@@ -115,3 +140,6 @@ Outputs:
   PlatesTableName:
     Value: !Ref ALPRPlatesTable
     Description: "Nombre de la tabla DynamoDB"
+  DeadLetterQueueUrl:
+    Value: !Ref ALPRDeadLetterQueue
+    Description: "URL de la cola de eventos fallidos (DLQ)"
