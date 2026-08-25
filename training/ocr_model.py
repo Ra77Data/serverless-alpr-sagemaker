@@ -12,9 +12,11 @@ import torch
 import torch.nn as nn
 import torchvision.transforms as T
 
-# Vocabulario: letras + dígitos + blank de CTC en índice 0.
-# (La inclusión/exclusión de O e I se resuelve en un cambio posterior.)
-LETTERS = string.ascii_uppercase.replace("O", "").replace("I", "")
+# Vocabulario: 26 letras (incluidas O e I) + 10 dígitos + blank de CTC (índice 0).
+# Incluir O e I es intencional: el CRNN debe aprender a distinguirlas de 0 y 1,
+# en lugar de excluirlas y depender de una heurística posterior que nunca podría
+# recuperarlas si no están en el vocabulario de salida del modelo.
+LETTERS = string.ascii_uppercase
 DIGITS = string.digits
 VOCAB = ["<blank>"] + list(LETTERS) + list(DIGITS)
 CHAR2IDX = {c: i for i, c in enumerate(VOCAB)}
