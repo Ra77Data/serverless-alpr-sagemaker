@@ -5,6 +5,9 @@ Diseñado para correr como SageMaker Training Job en modo script (PyTorch estima
 Lee los datos desde el canal 'train' (SM_CHANNEL_TRAIN) y guarda el modelo
 entrenado en SM_MODEL_DIR para que SageMaker lo suba a S3 automáticamente.
 
+El modelo, el vocabulario y la decodificación viven en `ocr_model.py`
+(módulo compartido con inferencia) para evitar divergencias entre ambos.
+
 Ejemplo de invocación local (debug):
     python train.py --epochs 2 --data-dir ./dataset --model-dir ./model_out
 
@@ -14,20 +17,13 @@ Ejemplo de invocación real vía SageMaker Estimator (ver README.md del proyecto
 import argparse
 import csv
 import os
-import string
 
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
 from PIL import Image
-import torchvision.transforms as T
 
-# Vocabulario: letras (sin O/I) + dígitos + blank de CTC en índice 0
-LETTERS = string.ascii_uppercase.replace("O", "").replace("I", "")
-DIGITS = string.digits
-VOCAB = ["<blank>"] + list(LETTERS) + list(DIGITS)
-CHAR2IDX = {c: i for i, c in enumerate(VOCAB)}
-IDX2CHAR = {i: c for i, c in enumerate(VOCAB)}
+from ocr_model import CRNN, VOCAB, CHAR2IDX, IDX2CHAR, TRANSFORM, decode_greedy
 
 
 class PlateDataset(Dataset):
@@ -38,13 +34,7 @@ class PlateDataset(Dataset):
             reader = csv.DictReader(f)
             for row in reader:
                 self.samples.append((row["filename"], row["label"]))
-        self.transform = transform or T.Compose(
-            [
-                T.Grayscale(num_output_channels=1),
-                T.Resize((32, 128)),
-                T.ToTensor(),
-            ]
-        )
+        self.transform = transform or TRANSFORM
 
     def __len__(self):
         return len(self.samples)
@@ -63,46 +53,6 @@ def collate_fn(batch):
     targets_cat = torch.cat(targets)
     lengths = torch.tensor(lengths, dtype=torch.long)
     return imgs, targets_cat, lengths
-
-
-class CRNN(nn.Module):
-    """CNN backbone + BiLSTM + salida CTC."""
-
-    def __init__(self, num_classes, hidden_size=256):
-        super().__init__()
-        self.cnn = nn.Sequential(
-            nn.Conv2d(1, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2, 2),  # 32x16x64
-            nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2, 2),  # 64x8x32
-            nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(), nn.MaxPool2d((2, 1), (2, 1)),  # 128x4x32
-            nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(),
-        )
-        self.rnn = nn.LSTM(
-            input_size=128 * 4, hidden_size=hidden_size, num_layers=2,
-            bidirectional=True, batch_first=True,
-        )
-        self.fc = nn.Linear(hidden_size * 2, num_classes)
-
-    def forward(self, x):
-        features = self.cnn(x)  # (B, C, H, W)
-        b, c, h, w = features.size()
-        features = features.permute(0, 3, 1, 2).reshape(b, w, c * h)  # (B, W, C*H)
-        rnn_out, _ = self.rnn(features)
-        logits = self.fc(rnn_out)  # (B, W, num_classes)
-        return logits.permute(1, 0, 2)  # (T, B, num_classes) para CTCLoss
-
-
-def decode_greedy(logits):
-    """Decodificación greedy + colapso CTC para inspección/validación rápida."""
-    preds = logits.argmax(2).permute(1, 0)  # (B, T)
-    results = []
-    for seq in preds:
-        chars, prev = [], None
-        for idx in seq.tolist():
-            if idx != prev and idx != 0:
-                chars.append(IDX2CHAR[idx])
-            prev = idx
-        results.append("".join(chars))
-    return results
 
 
 def train(args):
