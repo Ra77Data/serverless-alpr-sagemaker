@@ -52,23 +52,33 @@ estimator = PyTorch(
     py_version="py310",
     instance_type="ml.m5.xlarge",
     instance_count=1,
-    hyperparameters={"epochs": 15, "batch-size": 64, "lr": 1e-3},
+    hyperparameters={
+        "epochs": 15,
+        "batch-size": 64,
+        "lr": 1e-3,
+        "early-stopping": True,
+        "patience": 5,
+    },
 )
 
 estimator.fit({"train": "s3://<tu-bucket>/alpr-training-data/"})
 ```
 
-Esto genera un `model.tar.gz` en S3 (contiene `model.pth`).
+Esto genera un `model.tar.gz` en S3 (contiene `model.pth`). Durante el
+entrenamiento se guarda el **mejor** modelo según `val_exact_acc` (no el
+último), con early stopping opcional.
 
 ### 3. Empaquetar el modelo para inferencia
 
-El artefacto final que SageMaker espera es un `model.tar.gz` con esta estructura:
+El artefacto final que SageMaker espera es un `model.tar.gz` con esta estructura
+(incluye `ocr_model.py`, el módulo compartido que importa `inference.py`):
 
 ```
 model.tar.gz
 ├── model.pth
 └── code/
-    └── inference.py
+    ├── inference.py
+    └── ocr_model.py
 ```
 
 ```bash
@@ -76,6 +86,7 @@ cd inference
 mkdir -p package/code
 cp ../training/model_out/model.pth package/
 cp inference.py package/code/
+cp ../training/ocr_model.py package/code/
 cd package && tar -czf model.tar.gz model.pth code/
 aws s3 cp model.tar.gz s3://<tu-bucket>/alpr-model/model.tar.gz
 ```
@@ -111,7 +122,15 @@ Primero confirma que el endpoint quedó `InService`:
 aws sagemaker describe-endpoint --endpoint-name alpr-crnn-ocr-endpoint
 ```
 
-Luego sube una imagen al bucket de entrada (el nombre se obtiene del output
+Genera una imagen de prueba (el dataset no se versiona en el repo):
+
+```bash
+cd data_generation
+python generate_synthetic_plates.py --count 1 --out ./test_sample
+cd ..
+```
+
+Luego sube esa imagen al bucket de entrada (el nombre se obtiene del output
 `InputBucketName` del stack). El evento S3 dispara la Lambda automáticamente:
 
 ```bash
@@ -126,6 +145,21 @@ aws dynamodb get-item \
   --table-name alpr-plates \
   --key '{"image_key": {"S": "incoming/plate_000000.png"}}'
 ```
+
+## Tests
+
+La heurística de consolidación y la decodificación CTC tienen tests unitarios
+que no requieren credenciales de AWS:
+
+```bash
+pip install -r tests/requirements.txt
+pytest tests/
+```
+
+- `test_consolidation.py` — valida la corrección 0/O, 1/I, 8/B y los formatos
+  de patente (viejo y Mercosur).
+- `test_decode.py` — valida el colapso CTC greedy y que el vocabulario incluya
+  O e I.
 
 ## Qué mostrar en el CV / entrevista
 
@@ -144,3 +178,9 @@ validado contra patentes reales en producción a escala. Es honesto (y
 recomendable) aclarar esto si preguntan: demuestra la capacidad de diseñar
 y entrenar el pipeline completo, no una precisión productiva certificada
 sobre datos reales.
+
+## Changelog
+
+La v2.1 corrige la inconsistencia de vocabulario (O/I), el formato Mercosur,
+agrega manejo de errores con DLQ, tests y checkpoints por mejor época.
+Ver detalle completo en [CHANGELOG.md](CHANGELOG.md).
