@@ -20,12 +20,16 @@ Variables de entorno esperadas:
 import base64
 import io
 import json
+import logging
 import os
 
 import boto3
 from PIL import Image
 
 from plate_utils import apply_consolidation_heuristic
+
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
 
 s3 = boto3.client("s3")
 rekognition = boto3.client("rekognition")
@@ -67,28 +71,38 @@ def crop_image(image_bytes, bounding_box, padding=0.05):
 
 
 def invoke_sagemaker_ocr(cropped_img):
+    """Invoca el endpoint de SageMaker. Envuelve la llamada en try/except para
+    que, si falla (endpoint no InService, throttling, etc.), el error quede
+    logueado y se propague de forma controlada en lugar de perderse."""
     buffer = io.BytesIO()
     cropped_img.convert("RGB").save(buffer, format="PNG")
     image_b64 = base64.b64encode(buffer.getvalue()).decode("utf-8")
 
     payload = json.dumps({"image_base64": image_b64})
-    response = sagemaker_runtime.invoke_endpoint(
-        EndpointName=SAGEMAKER_ENDPOINT_NAME,
-        ContentType="application/json",
-        Body=payload,
-    )
+    try:
+        response = sagemaker_runtime.invoke_endpoint(
+            EndpointName=SAGEMAKER_ENDPOINT_NAME,
+            ContentType="application/json",
+            Body=payload,
+        )
+    except Exception:
+        logger.exception(
+            "Error invocando el endpoint SageMaker %s", SAGEMAKER_ENDPOINT_NAME
+        )
+        raise
+
     result = json.loads(response["Body"].read())
     return result["plate_text"]
 
 
-def handler(event, context):
-    record = event["Records"][0]["s3"]
-    bucket = record["bucket"]["name"]
-    key = record["object"]["key"]
+def process_record(record):
+    """Procesa un único registro S3 del evento. Devuelve el dict de resultado."""
+    bucket = record["s3"]["bucket"]["name"]
+    key = record["s3"]["object"]["key"]
 
     bounding_box = detect_plate_region(bucket, key)
     if bounding_box is None:
-        return {"statusCode": 422, "body": "No se detectó región de patente"}
+        return {"image_key": key, "status": "no_plate_detected"}
 
     obj = s3.get_object(Bucket=bucket, Key=key)
     image_bytes = obj["Body"].read()
@@ -108,6 +122,34 @@ def handler(event, context):
     )
 
     return {
-        "statusCode": 200,
-        "body": json.dumps({"plate_text": plate_text, "valid_format": is_valid_format}),
+        "image_key": key,
+        "plate_text": plate_text,
+        "valid_format": is_valid_format,
     }
+
+
+def handler(event, context):
+    records = event.get("Records", [])
+    if not records:
+        return {"statusCode": 400, "body": "Evento sin registros S3"}
+
+    results = []
+    errors = []
+    for record in records:
+        try:
+            results.append(process_record(record))
+        except Exception:
+            # Logueamos y seguimos con el resto de registros del evento,
+            # en lugar de perder silenciosamente los que no fallaron.
+            logger.exception("Error procesando registro S3: %s", record)
+            errors.append(record.get("s3", {}).get("object", {}).get("key", "<unknown>"))
+
+    if errors:
+        # Fallaron algunos registros: devolvemos 500 para que se pueda detectar
+        # la falla y, si se configura, la DLQ capture el evento completo.
+        return {
+            "statusCode": 500,
+            "body": json.dumps({"processed": results, "failed_keys": errors}),
+        }
+
+    return {"statusCode": 200, "body": json.dumps({"results": results})}
