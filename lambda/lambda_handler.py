@@ -8,8 +8,8 @@ Flujo:
   3. Se recorta la región detectada.
   4. Se invoca el endpoint de SageMaker (modelo CRNN propio) para leer
      los caracteres de la patente.
-  5. Se aplica la heurística de consolidación existente para limpiar
-     ambigüedades (0/O, 1/I, etc.) según el formato de patente esperado.
+  5. Se aplica la heurística de consolidación para limpiar
+     ambigüedades (0/O, 1/I, 8/B) según el formato de patente esperado.
   6. Resultado final se guarda en DynamoDB.
 
 Variables de entorno esperadas:
@@ -21,10 +21,11 @@ import base64
 import io
 import json
 import os
-import re
 
 import boto3
 from PIL import Image
+
+from plate_utils import apply_consolidation_heuristic
 
 s3 = boto3.client("s3")
 rekognition = boto3.client("rekognition")
@@ -33,10 +34,6 @@ dynamodb = boto3.resource("dynamodb")
 
 SAGEMAKER_ENDPOINT_NAME = os.environ["SAGEMAKER_ENDPOINT_NAME"]
 DYNAMODB_TABLE_NAME = os.environ["DYNAMODB_TABLE_NAME"]
-
-# Formatos válidos de patente argentina, usados en la heurística de limpieza
-PLATE_REGEX_OLD = re.compile(r"^[A-Z]{3}[0-9]{3}$")
-PLATE_REGEX_MERCOSUR = re.compile(r"^[A-Z]{2}[0-9]{3}[A-Z]{1}$")
 
 
 def detect_plate_region(bucket, key):
@@ -82,25 +79,6 @@ def invoke_sagemaker_ocr(cropped_img):
     )
     result = json.loads(response["Body"].read())
     return result["plate_text"]
-
-
-def apply_consolidation_heuristic(raw_text):
-    """Limpieza de ambigüedades típicas de OCR (0/O, 1/I, 8/B) validando
-    contra los formatos de patente argentina conocidos."""
-    candidate = raw_text.upper().strip()
-
-    if PLATE_REGEX_OLD.match(candidate) or PLATE_REGEX_MERCOSUR.match(candidate):
-        return candidate, True
-
-    # Intento de corrección: reemplazos comunes de ambigüedad de caracteres
-    swaps = {"0": "O", "O": "0", "1": "I", "I": "1", "8": "B", "B": "8"}
-    for i, ch in enumerate(candidate):
-        if ch in swaps:
-            fixed = candidate[:i] + swaps[ch] + candidate[i + 1:]
-            if PLATE_REGEX_OLD.match(fixed) or PLATE_REGEX_MERCOSUR.match(fixed):
-                return fixed, True
-
-    return candidate, False  # no matchea ningún formato conocido -> baja confianza
 
 
 def handler(event, context):
