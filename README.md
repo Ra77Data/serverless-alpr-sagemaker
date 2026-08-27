@@ -4,6 +4,8 @@ Evolución del proyecto original: Rekognition sigue detectando la **región**
 de la patente, pero la **lectura de caracteres** ahora la hace un modelo
 CRNN propio, entrenado y servido con Amazon SageMaker.
 
+![Arquitectura del sistema](docs/architecture.png)
+
 ```
 Imagen → S3 → Lambda → Rekognition (detecta bbox) → recorte →
     SageMaker Endpoint (CRNN propio) → heurística de consolidación → DynamoDB
