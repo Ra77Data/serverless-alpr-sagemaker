@@ -3,7 +3,7 @@ Generador de patentes argentinas sintéticas para entrenar el modelo CRNN.
 
 Formatos soportados:
   - Viejo: 3 letras + 3 números (ej. ABC123)
-  - Mercosur: 2 letras + 3 números + 1 letra (ej. AB123CD)
+  - Mercosur: 2 letras + 3 números + 2 letras (ej. AB123CD)
 
 Uso:
     python generate_synthetic_plates.py --count 20000 --out ./dataset
@@ -21,7 +21,9 @@ import string
 
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
-LETTERS = string.ascii_uppercase.replace("O", "").replace("I", "")  # evitar confusión O/0, I/1
+# Se incluyen O e I: las patentes argentinas reales pueden llevarlas, y el CRNN
+# debe aprender a distinguirlas de 0 y 1 (ver ocr_model.py y la auditoría).
+LETTERS = string.ascii_uppercase
 DIGITS = string.digits
 
 FONT_CANDIDATES = [
@@ -45,7 +47,7 @@ def random_plate_text(fmt=None):
         text = (
             "".join(random.choices(LETTERS, k=2))
             + "".join(random.choices(DIGITS, k=3))
-            + "".join(random.choices(LETTERS, k=1))
+            + "".join(random.choices(LETTERS, k=2))
         )
     return text
 
